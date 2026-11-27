@@ -1,0 +1,95 @@
+"""API tests use a stub model and do not connect to MLflow."""
+
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from src import api
+
+
+class ModelZastepczy:
+    """Small deterministic substitute for the registered classifier."""
+
+    def __init__(self):
+        self.predict_wywolania = 0
+        self.predict_proba_wywolania = 0
+        self.ksztalt_wejscia = None
+
+    def predict(self, obserwacja):
+        self.predict_wywolania += 1
+        self.ksztalt_wejscia = obserwacja.shape
+        return [1] * len(obserwacja)
+
+    def predict_proba(self, obserwacja):
+        self.predict_proba_wywolania += 1
+        return [[0.2, 0.8] for _ in obserwacja]
+
+
+@pytest.fixture
+def klient(monkeypatch):
+    # TestClient(app) without a context manager skips lifespan; the model is
+    # supplied directly so tests remain independent of the MLflow service.
+    monkeypatch.setattr(api.app.state, "model", ModelZastepczy(), raising=False)
+    return TestClient(api.app)
+
+
+def test_health(klient):
+    odpowiedz = klient.get("/health")
+
+    assert odpowiedz.status_code == 200
+    assert odpowiedz.json() == {"status": "ok", "model_zaladowany": True}
+
+
+def test_poprawna_predykcja(klient):
+    odpowiedz = klient.post("/predict", json={"cechy": [1.0] * api.LICZBA_CECH})
+
+    assert odpowiedz.status_code == 200
+    assert odpowiedz.json() == {"klasa": 1, "prawdopodobienstwo": 0.8}
+
+
+def test_nieprawidlowa_liczba_cech(klient):
+    odpowiedz = klient.post("/predict", json={"cechy": [1.0, 2.0, 3.0]})
+
+    assert odpowiedz.status_code == 422
+
+
+def test_predykcja_paczki_jednym_wywolaniem(klient):
+    cechy = [1.0] * api.LICZBA_CECH
+    odpowiedz = klient.post(
+        "/predict-batch",
+        json={"obserwacje": [{"cechy": cechy}, {"cechy": cechy}]},
+    )
+
+    assert odpowiedz.status_code == 200
+    assert odpowiedz.json() == {
+        "predykcje": [
+            {"klasa": 1, "prawdopodobienstwo": 0.8},
+            {"klasa": 1, "prawdopodobienstwo": 0.8},
+        ]
+    }
+    model = klient.app.state.model
+    assert model.predict_wywolania == 1
+    assert model.predict_proba_wywolania == 1
+    assert model.ksztalt_wejscia == (2, api.LICZBA_CECH)
+
+
+def test_model_info_pobiera_dane_z_mlflow(klient, monkeypatch):
+    class KlientMlflowZastepczy:
+        def get_model_version_by_alias(self, nazwa, alias):
+            assert (nazwa, alias) == (api.NAZWA_MODELU, api.ALIAS_MODELU)
+            return SimpleNamespace(name=nazwa, version="7", run_id="run-123")
+
+        def get_run(self, run_id):
+            assert run_id == "run-123"
+            return SimpleNamespace(data=SimpleNamespace(metrics={"accuracy": 0.95}))
+
+    monkeypatch.setattr(api.mlflow.tracking, "MlflowClient", KlientMlflowZastepczy)
+    odpowiedz = klient.get("/model-info")
+
+    assert odpowiedz.status_code == 200
+    assert odpowiedz.json() == {
+        "nazwa_modelu": api.NAZWA_MODELU,
+        "wersja": "7",
+        "metryki": {"accuracy": 0.95},
+    }

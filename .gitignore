@@ -1,0 +1,19 @@
+
+# Local optimization and test artifacts
+optuna.db
+optuna.db-shm
+optuna.db-wal
+.pytest_cache/
+.ruff_cache/
+
+# DVC-managed data: keep metadata files, ignore actual data payloads
+data/raw/*
+!data/raw/*.dvc
+
+.venv/
+__pycache__/
+*.pyc
+mlruns/
+mlartifacts/
+
+.env
