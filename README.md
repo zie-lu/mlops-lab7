@@ -1,30 +1,27 @@
-# Laboratorium 6. Konteneryzacja API i Docker Compose
+# Laboratorium 7. Rejestr obrazów i historia predykcji
 
-Projekt kontynuuje Lab 5. API serwuje model `klasyfikator-nowotworow@champion` wytrenowany na zbiorze Breast Cancer Wisconsin z biblioteki scikit-learn. Zbiór jest dostępny w bibliotece. Projekt nie ma konfiguracji DVC, więc `make data` potwierdza użycie wbudowanych danych.
+FastAPI zapisuje każdą udaną predykcję w PostgreSQL. MLflow zapisuje metadane eksperymentów i rejestru modeli w osobnej bazie na tym samym serwerze PostgreSQL. Pliki modeli pozostają w nazwanym wolumenie MLflow.
 
-## Konfiguracja
+| Usługa | Dostęp |
+| --- | --- |
+| FastAPI | `http://127.0.0.1:8001/docs` |
+| MLflow | `http://127.0.0.1:5002` |
+| PostgreSQL 16 | `db:5432` w sieci Compose |
 
-`config.yaml` definiuje adres MLflow, nazwę i alias modelu, liczbę cech, domyślne parametry treningu i ustawienia Optuny. API, trening i strojenie wybierają adres w kolejności `MLFLOW_URI`, `MLFLOW_TRACKING_URI`, `config.yaml`. `OPTUNA_STORAGE` może nadpisać adres bazy Optuny.
+Porty hosta pozwalają uruchamiać Lab 6 równolegle. W Lab 7 baza `mlflow` zawiera tabelę `predykcje`, a baza `mlflow_metadata` przechowuje metadane MLflow. Skrypt w `postgres/01-mlflow.sql` tworzy drugą bazę przy pierwszym uruchomieniu pustego wolumenu Lab 7. Zarejestrowanie modelu w tym projekcie tworzy wpis w nowym rejestrze MLflow.
 
-| Usługa | Adres lub dostęp | Dane |
-| --- | --- | --- |
-| MLflow | `http://127.0.0.1:5001` na Macu, `http://mlflow:5000` w Compose | SQLite i artefakty w zewnętrznym wolumenie |
-| FastAPI | `http://127.0.0.1:8000`, dokumentacja pod `/docs` | Ładuje model wskazany aliasem podczas startu |
-| PostgreSQL 16 | `db:5432` w sieci Compose | Wolumen `postgres-data` |
+## Konfiguracja i uruchomienie
 
-Port hosta 5001 zachowuje adres MLflow stosowany w Lab 5. PostgreSQL działa na potrzeby ćwiczenia 7 i ma własny test gotowości. MLflow przechowuje metadane w SQLite.
+Przy przenoszeniu projektu skopiuj `.env.example` do `.env`, ustaw `POSTGRES_PASSWORD` i ogranicz uprawnienia pliku poleceniem `chmod 600 .env`. Na stanowisku laboratoryjnym plik jest już skonfigurowany i wskazuje przez `MLFLOW_VOLUME` na istniejący wolumen `lab5_mlflow-data`. W nowym środowisku można pozostawić `MLFLOW_VOLUME` puste i utworzyć domyślny wolumen poleceniem `docker volume create mlflow-data`.
 
-## Uruchomienie
-
-Polecenia wykonuj z katalogu `lab6`. Na komputerze użytym do ćwiczenia lokalny plik `.env` wybiera istniejący wolumen `lab5_mlflow-data`. Po przeniesieniu projektu ustaw `MLFLOW_VOLUME` na nazwę właściwego wolumenu w `.env`. Bez tej zmiennej Compose wybiera `mlflow-data`. Przy czystej instalacji utwórz go przez `docker volume create mlflow-data`.
-
-Jeżeli działa wcześniejszy kontener na porcie 5001, zatrzymaj go poleceniem `docker stop mlflow-server`. Następnie uruchom MLflow i PostgreSQL, żeby w razie potrzeby móc zarejestrować model przed startem API.
+Aplikacje otrzymują adresy baz i hasło przez środowisko. Sterownik PostgreSQL pobiera hasło z `PGPASSWORD`, co pozwala użyć specjalnych znaków w haśle bez kodowania go w adresie. Plik `.env` jest wykluczony z Git i kontekstu budowania obrazu.
 
 ```bash
-docker compose up -d --wait mlflow db
+docker compose config --quiet
+docker compose up -d --build --wait db mlflow
 ```
 
-Jeśli rejestr jest pusty, zainstaluj zależności deweloperskie i zarejestruj model.
+Jeżeli rejestr MLflow jest pusty, utwórz środowisko i zarejestruj model.
 
 ```bash
 python3 -m venv .venv
@@ -33,69 +30,67 @@ make install
 make train
 ```
 
-Po zarejestrowaniu modelu uruchom pełny układ.
+Następnie uruchom wszystkie usługi.
 
 ```bash
 docker compose up -d --build --wait
 docker compose ps
-curl -fsS http://127.0.0.1:8000/health
-curl -fsS http://127.0.0.1:8000/model-info
-python3 -c 'import json; print(json.dumps({"cechy": [1.0] * 30}))' |
-  curl -fsS -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:8000/predict
-docker compose exec -T db psql -U mlflow -d mlflow -c 'SELECT version();'
-docker compose exec -T api id
 ```
 
-`docker compose down` usuwa kontenery i sieć projektu. Zwykłe `docker compose up -d --wait` ponownie podłącza wolumeny i przywraca dostęp do zapisanych danych. Do uruchomienia API lokalnie zatrzymaj usługę `api`, aktywuj środowisko Python i wywołaj `make serve`.
-
-## Porównanie rozmiarów obrazów
-
-| Wariant | Obraz | Rozmiar (B) |
-| --- | --- | ---: |
-| Jednoetapowy | `projekt-api:0.1` | 1 706 979 353 |
-| Wieloetapowy | `projekt-api:0.2` | 1 296 932 219 |
-
-Pomiar wykonano przez `docker image inspect` dla platformy `linux/arm64`. Wariant
-wieloetapowy jest mniejszy o 410 047 134 B, czyli o 24,0%.
+## Predykcje i historia
 
 ```bash
-docker build -f Dockerfile.single -t projekt-api:0.1 .
-docker compose build api
-docker image inspect projekt-api:0.1 projekt-api:0.2 --format '{{index .RepoTags 0}} {{.Size}}'
+for n in 1 2 3; do
+  python3 -c 'import json, sys; print(json.dumps({"cechy": [float(sys.argv[1])] * 30}))' "$n" |
+    curl -fsS -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:8001/predict
+done
+curl -fsS 'http://127.0.0.1:8001/history?limit=5'
+docker compose exec -T db psql -U mlflow -d mlflow -c '\\d predykcje'
+docker compose exec -T db psql -U mlflow -d mlflow_metadata -c '\\dt'
 ```
 
-Oba obrazy używają tej samej wersji bazowej Pythona i pliku `requirements-api.txt`. Instalacja jednoetapowa zachowuje pliki pamięci podręcznej pip w warstwie obrazu. W wariancie wieloetapowym instalacja używa `--no-cache-dir`, a etap uruchomieniowy pobiera z etapu budowania zainstalowane pakiety. Proces startuje jako użytkownik `app` o UID 10001.
-
-## Wyniki weryfikacji
-
-- Lokalny `make serve` zwrócił `{"status":"ok","model_zaladowany":true}`.
-- W Compose `/model-info` zwrócił model w wersji 1 z trafnością testową około 95,6%. Pojedyncza predykcja i predykcja paczki zwróciły odpowiedzi HTTP 200.
-- Zapytanie `SELECT version();` zwróciło PostgreSQL 16.16. Proces API działał z UID 10001.
-- Przy ponownej budowie obrazu 0.1 po zmianie komentarza w `src/api.py` warstwa `RUN pip install` miała status `CACHED`.
-- Oba obrazy uruchomione przez `docker run` załadowały model i zwróciły predykcję.
-- Po `docker compose down` i ponownym `up` trzy usługi wróciły do stanu `healthy`. API nadal odczytywało tę samą wersję modelu, a PostgreSQL zgłosił ten sam identyfikator klastra.
-- Ruff przeszedł, a pytest zaliczył 11 testów.
-
-## Testy lokalne
+`/predict-batch` zapisuje wszystkie pozycje paczki w jednej transakcji. Historia zwraca rekordy od najnowszego. Każdy rekord zawiera identyfikator, czas zapisu, pełny wektor cech w JSONB i przewidzianą klasę. Domyślnie zwraca 10 rekordów, a parametr `limit` przyjmuje wartości od 1 do 100. Lokalnie `make serve` może wykonywać predykcje bez `DATABASE_URL`. W tym trybie `/history` zwraca HTTP 503.
 
 ```bash
-source .venv/bin/activate
-make lint
-make test
+docker compose down
+docker compose up -d --wait
+curl -fsS 'http://127.0.0.1:8001/history?limit=5'
 ```
 
-Testy jednostkowe API podstawiają model i klienta rejestru. Testy modelu wykorzystują wbudowany zbiór. Oba zestawy działają bez serwera MLflow.
+Zwykłe `down` zachowuje wolumeny. Zmienne inicjalizacji obrazu PostgreSQL działają tylko dla pustego katalogu danych. Zmiana hasła istniejącej roli wymaga aktualizacji w PostgreSQL i w `.env`.
+
+## Publikacja obrazu w Docker Hub
+
+Repozytorium obrazu można przekazać przez `API_IMAGE_REPOSITORY`, a znacznik przez `API_IMAGE_TAG`. Wartości domyślne to `projekt-api:1.0`. Przed publikacją zaloguj się przez `docker login -u pzielinski123` i użyj tokenu Read & Write przy pytaniu o hasło.
+
+```bash
+docker build -t projekt-api:1.0 .
+docker tag projekt-api:1.0 pzielinski123/projekt-api:1.0
+docker tag projekt-api:1.0 pzielinski123/projekt-api:latest
+docker push pzielinski123/projekt-api:1.0
+docker push pzielinski123/projekt-api:latest
+docker image rm pzielinski123/projekt-api:1.0
+docker pull pzielinski123/projekt-api:1.0
+```
+
+Po publikacji ustaw `API_IMAGE_REPOSITORY=pzielinski123/projekt-api` w `.env`, aby powiązać Compose z obrazem w rejestrze. Znacznik `latest` wskazuje wersję, do której został ostatnio przypisany. Wdrożenie może wskazywać konkretną wersję lub digest.
+
+## Weryfikacja
+
+- API zapisało trzy pojedyncze predykcje i dwie pozycje z jednej paczki. PostgreSQL potwierdził pięć rekordów z danymi wejściowymi typu `jsonb`.
+- Po odtworzeniu kontenerów `/history?limit=5` zwrócił te same rekordy, a MLflow zwrócił ten sam przebieg `trening-finalny`. Zapytanie `\dt` potwierdziło obecność tabel MLflow, m.in. `experiments`, `runs` i `registered_model_aliases`.
+- Rejestr Lab 7 zawiera model `klasyfikator-nowotworow` w wersji 1 z aliasem `champion`. Zarejestrowana trafność testowa to 95,6%.
+- Ruff i wszystkie 15 testów pytest przeszły.
 
 ## Pytania pomocnicze
 
-1. Obraz zawiera warstwy potrzebne do uruchomienia usługi i można go przenosić między środowiskami. Kontener jest instancją obrazu i dodaje do niego warstwę zapisywalną.
-2. Docker może ponownie użyć warstwy instalacji zależności, gdy zmieni się wyłącznie kod lub konfiguracja.
-3. `.dockerignore` ogranicza kontekst budowania. Chroni przed przypadkowym przesłaniem lokalnych środowisk, danych i plików roboczych do silnika budowania.
-4. YAML przechowuje wspólne wartości domyślne, takie jak nazwa modelu. Zmienne środowiskowe pozwalają podać wartości zależne od wdrożenia, na przykład adres MLflow.
-5. `yaml.safe_load` odczytuje standardowe dane YAML bez tworzenia dowolnych obiektów Pythona.
-6. Nasłuch na `0.0.0.0` udostępnia usługę na interfejsie sieciowym kontenera, w tym dla innych usług i przez port publikowany na hoście.
-7. Finalny obraz zawiera bazowego Pythona, zainstalowane pakiety, konfigurację i kod. Instalację przeprowadza oddzielny etap z wyłączoną pamięcią podręczną pip.
-8. DNS sieci Compose rozwiązuje nazwy usług. API łączy się bezpośrednio z `mlflow:5000`.
-9. Zwykłe `depends_on` ustala kolejność uruchomienia. Warunek `service_healthy` czeka na pozytywny wynik kontroli `/health` MLflow.
-10. Wolumen może przeżyć usunięcie kontenera. Nowy kontener PostgreSQL dostaje dostęp do tego samego katalogu danych.
-11. Usługi w sieci Compose mogą połączyć się z bazą po jej nazwie. Pominięcie `ports` ogranicza dostęp do sieci kontenerów.
+1. Rejestr udostępnia obrazy środowiskom uruchomieniowym i przechowuje ich warstwy oraz manifesty. Repozytorium Git przechowuje kod i konfigurację potrzebne do zbudowania obrazu.
+2. `docker tag` przypisuje dodatkową nazwę temu samemu obrazowi. Publikacja obu znaczników może ponownie wykorzystać warstwy przesłane za pierwszym razem.
+3. `latest` może zmienić zawartość po kolejnej publikacji. Znacznik wersji ułatwia odtworzenie wdrożenia, a digest wskazuje konkretny manifest.
+4. Token pozwala ograniczyć uprawnienia klienta i wycofać dostęp niezależnie od hasła konta.
+5. `.env.example` dokumentuje zmienne potrzebne do uruchomienia projektu i jest bezpieczny do wersjonowania. Wartości lokalne trafiają do ignorowanego pliku `.env`.
+6. Obraz PostgreSQL odczytuje zmienne inicjalizacyjne podczas tworzenia klastra danych. Istniejące role i hasła odczytuje z wolumenu.
+7. `docker compose down` usuwa kontenery i sieć. `down -v` usuwa również wolumeny zarządzane przez Compose. Wolumen `mlflow-data` jest zewnętrzny.
+8. Wbudowany DNS sieci Compose rozwiązuje nazwę usługi `db` na adres kontenera.
+9. JSONB pozwala przechować wektor cech jako jedną wartość, także kiedy modele wykorzystują różną liczbę cech.
+10. Opcjonalny `DATABASE_URL` pozwala uruchomić predykcje lokalnie. Bez bazy `/history` zwraca HTTP 503.

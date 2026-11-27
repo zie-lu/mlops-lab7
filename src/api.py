@@ -1,11 +1,14 @@
 from contextlib import asynccontextmanager
+from datetime import datetime
+from typing import Annotated
 
 import mlflow
 import mlflow.sklearn
 import numpy as np
-from fastapi import FastAPI
-from pydantic import BaseModel, Field
+from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel, Field, FiniteFloat
 
+from src import db
 from src.config import CONFIG, tracking_uri
 
 MLFLOW_URI = tracking_uri()
@@ -15,7 +18,7 @@ LICZBA_CECH = CONFIG["model"]["liczba_cech"]
 
 
 class ZadaniePredykcji(BaseModel):
-    cechy: list[float] = Field(
+    cechy: list[FiniteFloat] = Field(
         ...,
         min_length=LICZBA_CECH,
         max_length=LICZBA_CECH,
@@ -51,15 +54,32 @@ class InformacjeModelu(BaseModel):
     )
 
 
+class RekordPredykcji(BaseModel):
+    id: int
+    utworzono: datetime
+    cechy: list[float]
+    wynik: int
+
+
+class HistoriaPredykcji(BaseModel):
+    rekordy: list[RekordPredykcji]
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Load the registered model at startup and clear it at shutdown."""
+    """Load the model and prepare prediction history before serving requests."""
     mlflow.set_tracking_uri(MLFLOW_URI)
-    app.state.model = mlflow.sklearn.load_model(
-        f"models:/{NAZWA_MODELU}@{ALIAS_MODELU}"
-    )
-    yield
-    app.state.model = None
+    model = mlflow.sklearn.load_model(f"models:/{NAZWA_MODELU}@{ALIAS_MODELU}")
+    dsn = db.pobierz_dsn()
+    if dsn:
+        db.inicjalizuj_baze(dsn)
+    app.state.model = model
+    app.state.db_dsn = dsn
+    try:
+        yield
+    finally:
+        app.state.model = None
+        app.state.db_dsn = None
 
 
 app = FastAPI(
@@ -89,11 +109,25 @@ def model_info():
     )
 
 
+@app.get("/history", response_model=HistoriaPredykcji)
+def historia(limit: Annotated[int, Query(ge=1, le=100)] = 10):
+    """Return the newest persisted predictions."""
+    dsn = getattr(app.state, "db_dsn", None)
+    if not dsn:
+        raise HTTPException(
+            status_code=503, detail="Baza danych nie jest skonfigurowana"
+        )
+    return {"rekordy": db.pobierz_historie(dsn, limit)}
+
+
 @app.post("/predict", response_model=OdpowiedzPredykcji)
 def predict(zadanie: ZadaniePredykcji):
     obserwacja = np.array(zadanie.cechy).reshape(1, -1)
     klasa = int(app.state.model.predict(obserwacja)[0])
     prawdopodobienstwa = app.state.model.predict_proba(obserwacja)[0]
+    dsn = getattr(app.state, "db_dsn", None)
+    if dsn:
+        db.zapisz_predykcje(dsn, [(zadanie.cechy, klasa)])
     return OdpowiedzPredykcji(
         klasa=klasa,
         prawdopodobienstwo=float(prawdopodobienstwa[klasa]),
@@ -112,4 +146,15 @@ def predict_batch(zadanie: ZadaniePredykcjiPaczki):
         )
         for i, klasa in enumerate(klasy)
     ]
+    dsn = getattr(app.state, "db_dsn", None)
+    if dsn:
+        db.zapisz_predykcje(
+            dsn,
+            [
+                (obserwacja.cechy, predykcja.klasa)
+                for obserwacja, predykcja in zip(
+                    zadanie.obserwacje, predykcje, strict=True
+                )
+            ],
+        )
     return OdpowiedzPredykcjiPaczki(predykcje=predykcje)

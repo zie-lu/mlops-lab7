@@ -93,3 +93,18 @@ def test_model_info_pobiera_dane_z_mlflow(klient, monkeypatch):
         "wersja": "7",
         "metryki": {"accuracy": 0.95},
     }
+
+
+def test_historia_bez_bazy(klient, monkeypatch):
+    monkeypatch.setattr(api.app.state, "db_dsn", None, raising=False)
+
+    odpowiedz = klient.get("/history")
+
+    assert odpowiedz.status_code == 503
+
+
+@pytest.mark.parametrize("limit", [0, -1, 101])
+def test_historia_odrzuca_nieprawidlowy_limit(klient, limit):
+    odpowiedz = klient.get("/history", params={"limit": limit})
+
+    assert odpowiedz.status_code == 422

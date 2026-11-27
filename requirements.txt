@@ -12,5 +12,6 @@ fastapi==0.162.0
 uvicorn==0.54.0
 pyyaml==6.0.3
 skops==0.16.0
+psycopg2-binary==2.9.10
 # For projects that use the DVC-managed data directory, install DVC separately:
 # dvc>=3,<4
