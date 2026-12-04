@@ -1,7 +1,5 @@
 """Informacja o wersji usługi predykcyjnej."""
 
-import os
-
 WERSJA_API = "1.0.0"
 
 
