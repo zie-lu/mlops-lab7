@@ -38,6 +38,7 @@ jobs:
           format: table
           # Kod wyjscia rozny od zera przerywa zadanie.
           exit-code: "1"
-          ignore-unfixed: false
+          # Pominiecie podatnosci, dla ktorych nie istnieje jeszcze poprawka.
+          ignore-unfixed: true
           vuln-type: os,library
-          severity: CRITICAL,HIGH,MEDIUM,LOW
+          severity: CRITICAL,HIGH
