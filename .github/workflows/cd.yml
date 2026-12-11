@@ -1,0 +1,71 @@
+name: CD
+
+# Przeplyw uruchamia sie po scaleniu zmian do galezi glownej
+# oraz po wyslaniu etykiety wersji zgodnej z wzorcem v1.2.3.
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publikacja-obrazu:
+    name: Budowa, skan i publikacja obrazu
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pobranie kodu repozytorium
+        uses: actions/checkout@v4
+
+      - name: Konfiguracja srodowiska budowania Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Budowa obrazu do skanowania
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: projekt-api:do-skanowania
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Skanowanie obrazu narzedziem Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: projekt-api:do-skanowania
+          format: table
+          # Kod wyjscia rozny od zera przerywa zadanie.
+          exit-code: "1"
+          # Pominiecie podatnosci, dla ktorych nie istnieje jeszcze poprawka.
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+      - name: Wyznaczenie znacznikow obrazu
+        id: metadane
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ vars.DOCKERHUB_USERNAME }}/projekt-api
+          flavor: latest=false
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Logowanie do rejestru Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Publikacja obrazu w rejestrze
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.metadane.outputs.tags }}
+          labels: ${{ steps.metadane.outputs.labels }}
+          cache-from: type=gha
