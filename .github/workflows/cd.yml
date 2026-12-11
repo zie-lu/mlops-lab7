@@ -4,7 +4,7 @@ name: CD
 # oraz po wyslaniu etykiety wersji zgodnej z wzorcem v1.2.3.
 on:
   push:
-    branches: [main]
+    branches: [main, feature/pipeline-cd]
     tags: ["v*.*.*"]
 
 permissions:
@@ -30,3 +30,15 @@ jobs:
           tags: projekt-api:do-skanowania
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Skanowanie obrazu narzedziem Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: projekt-api:do-skanowania
+          format: table
+          # Kod wyjscia rozny od zera przerywa zadanie.
+          exit-code: "1"
+          # Pominiecie podatnosci, dla ktorych nie istnieje jeszcze poprawka.
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
