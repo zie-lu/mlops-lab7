@@ -1,7 +1,7 @@
 PYTHON = python
 KATALOGI = src/ tests/
 
-.PHONY: install data lint format test tune train serve all clean pre-commit
+.PHONY: install data lint format test tune train export-model serve all clean pre-commit
 
 install:
 	$(PYTHON) -m pip install -r requirements.txt
@@ -25,6 +25,9 @@ tune: data
 
 train: data
 	$(PYTHON) -m src.train
+
+export-model:
+	$(PYTHON) -m src.export_model
 
 serve:
 	$(PYTHON) -m uvicorn src.api:app --host 127.0.0.1 --port 8000 --reload

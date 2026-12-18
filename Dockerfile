@@ -15,7 +15,9 @@ WORKDIR /app
 COPY --from=builder /install /usr/local
 COPY config.yaml .
 COPY src/ ./src/
+COPY --chown=app:app artefakty ./artefakty
 
 USER app
+RUN test -r artefakty/model/MLmodel && test -r artefakty/model/model-info.json
 EXPOSE 8000
 CMD ["uvicorn", "src.api:app", "--host", "0.0.0.0", "--port", "8000"]

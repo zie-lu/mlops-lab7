@@ -1,4 +1,4 @@
-# Laboratorium 7. Rejestr obrazów i historia predykcji
+# Samowystarczalny obraz API i historia predykcji
 
 FastAPI zapisuje każdą udaną predykcję w PostgreSQL. MLflow zapisuje metadane eksperymentów i rejestru modeli w osobnej bazie na tym samym serwerze PostgreSQL. Pliki modeli pozostają w nazwanym wolumenie MLflow.
 
@@ -30,11 +30,34 @@ make install
 make train
 ```
 
-Następnie uruchom wszystkie usługi.
+Wyeksportuj model wskazywany przez alias `champion` i uruchom API. Compose
+uruchomi bazę potrzebną do zapisu historii.
 
 ```bash
-docker compose up -d --build --wait
+make export-model
+docker compose up -d --build --wait api
 docker compose ps
+```
+
+## Sprawdzenie obrazu bez serwera MLflow
+
+Cel `make export-model` zapisuje model, jego numer wersji i metryki w
+`artefakty/model`. Adres serwera można zmienić przez `MLFLOW_URI`. Obraz
+domyślnie odczytuje ten katalog, a `SCIEZKA_MODELU` pozwala wskazać inny.
+Do pracy z rejestrem użyj `ZRODLO_MODELU=rejestr make serve`.
+
+```bash
+make export-model
+docker build -t projekt-api:cloud .
+docker compose down
+docker run --rm -p 8000:8000 projekt-api:cloud
+```
+
+W drugim terminalu sprawdź stan i metadane modelu.
+
+```bash
+curl -fsS http://localhost:8000/health
+curl -fsS http://localhost:8000/model-info
 ```
 
 ## Predykcje i historia
@@ -61,19 +84,19 @@ Zwykłe `down` zachowuje wolumeny. Zmienne inicjalizacji obrazu PostgreSQL dzia�
 
 ## Publikacja obrazu w Docker Hub
 
-Repozytorium obrazu można przekazać przez `API_IMAGE_REPOSITORY`, a znacznik przez `API_IMAGE_TAG`. Wartości domyślne to `projekt-api:1.0`. Przed publikacją zaloguj się przez `docker login -u pzielinski123` i użyj tokenu Read & Write przy pytaniu o hasło.
+Po scaleniu do `main` przygotuj paczkę z tym samym modelem, którego użyto
+do sprawdzenia obrazu. Dołącz ją do wydania GitHub z tagiem `v1.1.0`.
 
 ```bash
-docker build -t projekt-api:1.0 .
-docker tag projekt-api:1.0 pzielinski123/projekt-api:1.0
-docker tag projekt-api:1.0 pzielinski123/projekt-api:latest
-docker push pzielinski123/projekt-api:1.0
-docker push pzielinski123/projekt-api:latest
-docker image rm pzielinski123/projekt-api:1.0
-docker pull pzielinski123/projekt-api:1.0
+tar -czf artefakty/model.tar.gz artefakty/model
+gh release create v1.1.0 artefakty/model.tar.gz --verify-tag --generate-notes
 ```
 
-Po publikacji ustaw `API_IMAGE_REPOSITORY=pzielinski123/projekt-api` w `.env`, aby powiązać Compose z obrazem w rejestrze. Znacznik `latest` wskazuje wersję, do której został ostatnio przypisany. Wdrożenie może wskazywać konkretną wersję lub digest.
+Po opublikowaniu wydania GitHub Actions pobierze model z załącznika, zbuduje
+i przeskanuje obraz, a następnie opublikuje go w Docker Hub z tagami
+`v1.1.0` i `1.1.0`. Repozytorium docelowe ustawia `DOCKERHUB_USERNAME`,
+a użycie opublikowanego obrazu można wymusić przez `API_IMAGE_REPOSITORY`
+i `API_IMAGE_TAG` w Compose.
 
 ## Weryfikacja
 
