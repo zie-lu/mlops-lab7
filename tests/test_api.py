@@ -1,5 +1,6 @@
 """API tests use a stub model and do not connect to MLflow."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -41,6 +42,33 @@ def test_health(klient):
     assert odpowiedz.json() == {"status": "ok", "model_zaladowany": True}
 
 
+def test_uruchomienie_z_lokalnym_modelem(tmp_path, monkeypatch):
+    metadane = {
+        "nazwa_modelu": api.NAZWA_MODELU,
+        "wersja": "7",
+        "metryki": {"accuracy": 0.95},
+    }
+    (tmp_path / "model-info.json").write_text(json.dumps(metadane), encoding="utf-8")
+
+    def brak_rejestru(*args, **kwargs):
+        pytest.fail("Tryb lokalny wymaga dostępu wyłącznie do plików modelu")
+
+    def zaladuj_model(sciezka):
+        assert sciezka == str(tmp_path.resolve())
+        return ModelZastepczy()
+
+    monkeypatch.setattr(api, "ZRODLO_MODELU", "lokalne")
+    monkeypatch.setattr(api, "SCIEZKA_MODELU", str(tmp_path))
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(api.mlflow, "set_tracking_uri", brak_rejestru)
+    monkeypatch.setattr(api.mlflow.tracking, "MlflowClient", brak_rejestru)
+    monkeypatch.setattr(api.mlflow.sklearn, "load_model", zaladuj_model)
+
+    with TestClient(api.app) as klient:
+        assert klient.get("/health").json()["model_zaladowany"] is True
+        assert klient.get("/model-info").json() == metadane
+
+
 def test_poprawna_predykcja(klient):
     odpowiedz = klient.post("/predict", json={"cechy": [1.0] * api.LICZBA_CECH})
 
@@ -75,6 +103,8 @@ def test_predykcja_paczki_jednym_wywolaniem(klient):
 
 
 def test_model_info_pobiera_dane_z_mlflow(klient, monkeypatch):
+    monkeypatch.setattr(api, "ZRODLO_MODELU", "rejestr")
+
     class KlientMlflowZastepczy:
         def get_model_version_by_alias(self, nazwa, alias):
             assert (nazwa, alias) == (api.NAZWA_MODELU, api.ALIAS_MODELU)

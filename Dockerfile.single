@@ -5,6 +5,7 @@ COPY requirements-api.txt .
 RUN pip install -r requirements-api.txt
 COPY config.yaml .
 COPY src/ ./src/
+ENV ZRODLO_MODELU=rejestr
 
 EXPOSE 8000
 CMD ["uvicorn", "src.api:app", "--host", "0.0.0.0", "--port", "8000"]
