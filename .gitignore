@@ -15,5 +15,6 @@ __pycache__/
 *.pyc
 mlruns/
 mlartifacts/
+/artefakty/
 
 .env

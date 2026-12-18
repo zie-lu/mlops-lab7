@@ -1,11 +1,9 @@
 name: CD
 
-# Przeplyw uruchamia sie po scaleniu zmian do galezi glownej
-# oraz po wyslaniu etykiety wersji zgodnej z wzorcem v1.2.3.
+# Wydanie zawiera model wyeksportowany i zweryfikowany przed publikacja.
 on:
-  push:
-    branches: [main]
-    tags: ["v*.*.*"]
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -17,6 +15,16 @@ jobs:
     steps:
       - name: Pobranie kodu repozytorium
         uses: actions/checkout@v4
+
+      - name: Pobranie modelu z wydania
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_WYDANIA: ${{ github.event.release.tag_name }}
+        run: |
+          gh release download "$TAG_WYDANIA" --pattern model.tar.gz --dir "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP/model.tar.gz"
+          test -f artefakty/model/MLmodel
+          test -f artefakty/model/model-info.json
 
       - name: Konfiguracja srodowiska budowania Buildx
         uses: docker/setup-buildx-action@v3
@@ -50,7 +58,8 @@ jobs:
           images: ${{ vars.DOCKERHUB_USERNAME }}/projekt-api
           flavor: latest=false
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ !github.event.release.prerelease }}
+            type=ref,event=tag
             type=sha,prefix=sha-
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}

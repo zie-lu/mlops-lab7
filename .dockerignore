@@ -12,3 +12,7 @@ tests/
 .ruff_cache/
 
 .env
+.env.*
+.github/
+artefakty/*
+!artefakty/model/
